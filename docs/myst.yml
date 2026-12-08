@@ -35,6 +35,12 @@ project:
       children:
         - file: dist_system/graphs.ipynb
         - file: dist_system/network_reduction.ipynb
+          children:
+            - file: dist_system/reducers/primary.md
+            - file: dist_system/reducers/three-phase.md
+            - file: dist_system/reducers/radial.md
+            - file: dist_system/reducers/trivial.md
+            - file: dist_system/reducers/minimal-switch.md
         - file: dist_system/tracked_changes.ipynb
     - title: On CIM and GDM
       children:

@@ -84,20 +84,29 @@ def _closed_forest(graph: nx.Graph, source: str, primary_buses: set[str]) -> nx.
     return forest
 
 
-def _switch_path_buses(graph: nx.MultiGraph, switch_buses: set[str]) -> set[str]:
-    retained = switch_buses.copy()
-    for bus_i in switch_buses:
-        for bus_j in switch_buses:
-            if not nx.has_path(graph, bus_i, bus_j):
-                continue
-            shortest_path = nx.shortest_path(graph, source=bus_i, target=bus_j)
-            edge_nodes = list(zip(shortest_path[:-1], shortest_path[1:]))
-            if all(
-                any(not data["is_switch"] for data in graph[u][v].values()) for u, v in edge_nodes
-            ):
-                for u, v in edge_nodes:
-                    retained.add(u)
-                    retained.add(v)
+def _switch_path_buses(graph: nx.MultiGraph, terminals: set[str]) -> set[str]:
+    """Keep fixed corridors between terminals, independently of switch positions.
+
+    Pruning nonterminal leaves cannot break a terminal-to-terminal path on
+    any phase. In particular, an open tie or a shorter path on another phase
+    must not displace a feeder's normal supply path.
+    """
+    fixed = nx.Graph()
+    fixed.add_edges_from((u, v) for u, v, d in graph.edges(data=True) if not d["is_switch"])
+    retained = terminals.copy()
+    for component in nx.connected_components(fixed):
+        if len(component & terminals) < 2:
+            continue
+        section = fixed.subgraph(component).copy()
+        leaves = deque(n for n in section if n not in terminals and section.degree(n) == 1)
+        while leaves:
+            node = leaves.popleft()
+            neighbors = list(section[node])
+            section.remove_node(node)
+            for n in neighbors:
+                if n not in terminals and section.degree(n) == 1:
+                    leaves.append(n)
+        retained.update(section)
     return retained
 
 
@@ -119,7 +128,8 @@ def _series_lateral_with_consistant_buses(
             eligible.append(island)
 
     source = system.get_source_bus().name
-    distances = nx.single_source_shortest_path_length(graph, source)
+    # An open tie is not an upstream path for relocating intermediate loads.
+    distances = nx.single_source_shortest_path_length(_closed_edge_graph(system), source)
     for nodes, branches in _find_chains(system, graph, source):
         if not any(set(nodes[1:-1]).issubset(island) for island in eligible):
             continue
@@ -281,7 +291,8 @@ def reduce_to_minimal_system_with_sw(
 ) -> DistributionSystem:
     """Reduce to switch-connected buses, aggregating removed assets at nearest retained buses.
 
-    The source bus and its shortest closed path to the retained network are kept.
+    Fixed paths linking the source, switch terminals, and protected outage buses
+    are retained before any compatible series branches are merged.
     With series reduction enabled, compatible matrix, sequence, and geometry
     branches are merged using length-weighted per-unit values and minimum
     ampacity. Geometry conversion uses 60 Hz and 100 ohm-m soil resistivity.
@@ -303,15 +314,9 @@ def reduce_to_minimal_system_with_sw(
     switch_buses = {bus.name for sw in switches for bus in sw.buses}
     graph = primary_system.get_undirected_graph()
 
-    shortest_path_buses = _switch_path_buses(graph, switch_buses)
-    closed_graph = _closed_edge_graph(primary_system)
     source = primary_system.get_source_bus().name
-    _, parents = _nearest_retained_buses(closed_graph, shortest_path_buses)
-    node = source
-    shortest_path_buses.add(node)
-    while node in parents:
-        node = parents[node]
-        shortest_path_buses.add(node)
+    shortest_path_buses = _switch_path_buses(graph, switch_buses | protected_buses | {source})
+    closed_graph = _closed_edge_graph(primary_system)
 
     if retain_out_of_service:
         shortest_path_buses = _retain_protected_paths(

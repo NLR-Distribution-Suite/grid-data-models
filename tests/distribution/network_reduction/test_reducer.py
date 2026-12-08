@@ -72,6 +72,16 @@ class CustomTimeSeries:
     "A dummy time series class for test"
 
 
+def test_minimal_keeps_fixed_phase_paths_despite_shortcuts():
+    graph = nx.MultiGraph()
+    graph.add_edge("left", "right", is_switch=True, phases=["A", "B"])
+    graph.add_edge("left", "right", is_switch=False, phases=["B"])
+    graph.add_edge("left", "mid", is_switch=False, phases=["A"])
+    graph.add_edge("mid", "right", is_switch=False, phases=["A"])
+    graph.add_edge("mid", "leaf", is_switch=False, phases=["A"])
+    assert minimal._switch_path_buses(graph, {"left", "right"}) == {"left", "mid", "right"}
+
+
 @pytest.mark.parametrize(
     ("module", "reducer", "force_no_trivial_nodes"),
     [
