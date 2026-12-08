@@ -27,7 +27,7 @@ equipment, protection, or SCADA, use [`SubstationSystem`](../api/substation.md).
 - [Time series](../gdm_intro/time_series.ipynb): attach and query time-series
   data.
 - [Network reduction](../dist_system/network_reduction.ipynb): create reduced
-  distribution models for analysis.
+  distribution models for analysis, with guides for each reducer.
 - [Distribution component API](../api/index.md): browse buses, feeders,
   branches, loads, transformers, DER, and other component types.
 
@@ -43,7 +43,8 @@ aggregation during primary or three-phase reduction raises an error when time
 series are requested. This does not filter out-of-service network branches
 from the reducers' connectivity graphs.
 
-`reduce_to_minimal_system_with_sw` omits time series by default. Pass
+The [switch-boundary minimal reducer](../dist_system/reducers/minimal-switch.md)
+omits time series by default. Pass
 `agg_time_series=True` to retain the selected `time_series_type` and aggregate
 load and solar profiles through primary, switch-boundary, and optional series
 reduction. `agg_timeseries` is an alias that overrides `agg_time_series` when
