@@ -1,3 +1,5 @@
+from math import atan, degrees, sinh
+
 import pytest
 
 from gdm.distribution import DistributionSystem
@@ -191,3 +193,47 @@ def test_substation_feeder_subsystem_retains_only_matching_outfeeds():
         for component in feeder_subsystem.iter_all_components()
         if getattr(component, "feeder", None) is not None
     )
+
+
+def test_combined_substation_distribution_to_gdf():
+    from gdm.systems.substation.reference_designs import (
+        hv_mv_substation_with_distribution_feeders,
+    )
+
+    station, all_feeders = hv_mv_substation_with_distribution_feeders()
+    boundaries = list(station.get_components(FeederBoundary))
+    feeder_systems = []
+    for boundary in boundaries:
+        boundary.source_equivalent_id = f"{boundary.feeder_id}-source-bus"
+        feeder_system = DistributionSystem(
+            name=f"{boundary.feeder_id}-system", auto_add_composed_components=True
+        )
+        for component in all_feeders.iter_all_components():
+            feeder = getattr(component, "feeder", None)
+            if feeder is None or feeder.name != boundary.feeder_id:
+                continue
+            if not feeder_system.has_component(component):
+                feeder_system.add_component(component)
+        feeder_systems.append(feeder_system)
+
+    complete_system = station.to_distribution_system(feeder_systems)
+    result = complete_system.to_gdf()
+
+    assert not result.empty
+    assert {"Point", "LineString"} <= set(result.geometry.geom_type)
+    assert result.crs.to_epsg() == 4326
+    bus = complete_system.get_component(BusbarSection, "incoming-line-1-trap-node")
+    x, y = bus.coordinate.x, bus.coordinate.y
+    assert bus.coordinate.crs == "EPSG:3857"
+    expected = (degrees(x / 6378137), degrees(atan(sinh(y / 6378137))))
+    bus_row = result.loc[result["Name"] == bus.name].iloc[0]
+    assert (bus_row.geometry.x, bus_row.geometry.y) == pytest.approx(expected, abs=1e-10)
+    assert (bus_row.X, bus_row.Y) == pytest.approx(expected, abs=1e-10)
+    edges = result.loc[result.geometry.geom_type == "LineString"]
+    assert any(
+        point == pytest.approx(expected, abs=1e-10)
+        for line in edges.geometry
+        for point in (line.coords[0], line.coords[-1])
+    )
+    feeder_row = result.loc[result["Name"] == "feeder-1-load-bus"].iloc[0]
+    assert (feeder_row.geometry.x, feeder_row.geometry.y) == pytest.approx((-105.177, 39.748))

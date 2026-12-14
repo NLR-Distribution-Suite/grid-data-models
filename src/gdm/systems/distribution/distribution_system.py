@@ -701,28 +701,49 @@ class DistributionSystem(System):
                     )
         return split_phase_map
 
-    def _build_edge_geodataframe(self, graph) -> gpd.GeoDataFrame:
+    def _geodataframe_bus_coordinates(self):
+        """Resolve buses and project their coordinates into one export CRS."""
+        buses = {bus.name: bus for bus in self.get_components(DistributionBus)}
+        locations = {name: bus.coordinate for name, bus in buses.items() if bus.coordinate}
+        declared_crs = {
+            location.crs.casefold(): location.crs
+            for location in locations.values()
+            if location.crs
+        }
+        export_crs = next(iter(declared_crs.values())) if len(declared_crs) == 1 else "EPSG:4326"
+        coordinates = {name: (location.x, location.y) for name, location in locations.items()}
+        by_crs = defaultdict(list)
+        for name, location in locations.items():
+            if location.crs and location.crs.casefold() != export_crs.casefold():
+                by_crs[declared_crs[location.crs.casefold()]].append(name)
+        for source_crs, names in by_crs.items():
+            xs, ys = zip(*(coordinates[name] for name in names))
+            points = gpd.GeoSeries(gpd.points_from_xy(xs, ys), crs=source_crs).to_crs(export_crs)
+            coordinates.update(zip(names, zip(points.x, points.y)))
+        return buses, coordinates, export_crs
+
+    def _build_edge_geodataframe(self, graph, buses, coordinates, crs) -> gpd.GeoDataFrame:
         """
         Builds a GeoDataFrame containing edge information for distribution edges.
 
         This method collects data from all distribution edge components, including
         their names, types, lengths, phases, and coordinates. It constructs
         a GeoDataFrame with this information, using the bus coordinates to create
-        line geometries. The coordinate reference system (CRS) is determined from
-        the bus data, defaulting to EPSG:4326 if not specified.
+        line geometries in the shared export CRS.
 
         Returns:
             gpd.GeoDataFrame: A GeoDataFrame with edge information and geometries.
         """
         edge_data = defaultdict(list)
-        system_crs = None
         for u, v, data in graph.edges(data=True):
-            bus1 = self.get_component(DistributionBus, u)
-            bus2 = self.get_component(DistributionBus, v)
+            bus1 = buses[u]
+            bus2 = buses[v]
             x1, y1 = bus1.coordinate.x, bus1.coordinate.y
             x2, y2 = bus2.coordinate.x, bus2.coordinate.y
 
             if not ((x1 == 0 and y1 == 0) or (x2 == 0 and y2 == 0)):
+                x1, y1 = coordinates[u]
+                x2, y2 = coordinates[v]
                 component = self.get_component(data["type"], data["name"])
                 if isinstance(component, DistributionTransformerBase):
                     phases = [",".join([phs.value for phs in w]) for w in component.winding_phases]
@@ -738,48 +759,42 @@ class DistributionSystem(System):
                 edge_data["Type"].append(data["type"].__name__)
                 edge_data["X"].append([x1, x2])
                 edge_data["Y"].append([y1, y2])
-                system_crs = bus1.coordinate.crs
 
         edge_df = pd.DataFrame(edge_data)
         geometry = [
             LineString([Point(x, y) for x, y in zip(xs, ys)])
             for xs, ys in zip(edge_df["X"], edge_df["Y"])
         ]
-        gdf_edges = gpd.GeoDataFrame(
-            edge_df, geometry=geometry, crs="EPSG:4326" if system_crs is None else system_crs
-        )
-        return gdf_edges
+        return gpd.GeoDataFrame(edge_df, geometry=geometry, crs=crs)
 
-    def _build_node_geodataframe(self) -> gpd.GeoDataFrame:
+    def _build_node_geodataframe(self, buses, coordinates, crs) -> gpd.GeoDataFrame:
         """
         Builds a GeoDataFrame containing node information for distribution buses.
 
         This method collects data from all distribution bus components, including
         their names, types, rated voltages, phases, and coordinates. It constructs
         a GeoDataFrame with this information, using the bus coordinates to create
-        point geometries. The coordinate reference system (CRS) is determined from
-        the bus data, defaulting to EPSG:4326 if not specified.
+        point geometries in the shared export CRS.
 
         Returns:
             gpd.GeoDataFrame: A GeoDataFrame with node information and geometries.
         """
         node_data = defaultdict(list)
-        system_crs = None
-        for bus in self.get_components(DistributionBus):
+        for bus in buses.values():
             if bus.coordinate.x != 0 and bus.coordinate.y != 0:
                 node_data["Name"].append(bus.name)
                 node_data["Type"].append(DistributionBus.__name__)
                 node_data["kV"].append(bus.rated_voltage.to("kilovolt").magnitude)
                 node_data["Phases"].append(",".join([phs.value for phs in bus.phases]))
-                node_data["X"].append(bus.coordinate.x)
-                node_data["Y"].append(bus.coordinate.y)
-                system_crs = bus.coordinate.crs
+                x, y = coordinates[bus.name]
+                node_data["X"].append(x)
+                node_data["Y"].append(y)
 
         nodes_df = pd.DataFrame(node_data)
         gdf_nodes = gpd.GeoDataFrame(
             nodes_df,
             geometry=gpd.points_from_xy(nodes_df.X, nodes_df.Y),
-            crs="EPSG:4326" if system_crs is None else system_crs,
+            crs=crs,
         )
         return gdf_nodes
 
@@ -812,8 +827,9 @@ class DistributionSystem(System):
         - Logs the path where the GeoDataFrame is saved if `export_file` is provided.
         """
         graph = self.get_undirected_graph()
-        nodes_gdf = self._build_node_geodataframe()
-        edges_gdf = self._build_edge_geodataframe(graph)
+        buses, coordinates, crs = self._geodataframe_bus_coordinates()
+        nodes_gdf = self._build_node_geodataframe(buses, coordinates, crs)
+        edges_gdf = self._build_edge_geodataframe(graph, buses, coordinates, crs)
         final_gdf = gpd.pd.concat([nodes_gdf, edges_gdf], ignore_index=True)
 
         if export_file:
